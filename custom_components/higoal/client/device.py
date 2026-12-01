@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Optional
 
+from .pt import PT_CHANNELS, is_pt_model
 from .utils import generate_command, models
 
 _OFF_VALUE = 240
@@ -231,6 +232,16 @@ class Device:
             entities=entities,
             manager=manager,
         )
+        if is_pt_model(device.model_name):
+            # PT channels are fixed by the hardware. The cloud reports
+            # buttonType 0 for the smart button, so don't trust it here.
+            for i in PT_CHANNELS:
+                button_name = button_names[i] if i < len(button_names) else ""
+                entities.append(
+                    Entity(id=i, name=button_name, type=TYPE_SWITCH, device=device)
+                )
+            return device
+
         for i, (button_name, button_type) in enumerate(
             zip(button_names, button_types, strict=False)
         ):
@@ -242,6 +253,11 @@ class Device:
             )
 
         return device
+
+    @property
+    def status(self) -> bytes | None:
+        """The last status response, or None before the first one."""
+        return self._status
 
     @property
     def identifier(self):

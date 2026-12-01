@@ -96,3 +96,20 @@ def build_status_response(entity_statuses: dict[int, int], percentages: dict[int
         for eid, val in percentages.items():
             data[18 + eid + 16] = val
     return bytes(data)
+
+
+# The cloud's buttonType for a PT boiler panel: type 0 for channel 3 (the
+# smart button), type 1 for the rest.
+PT_BUTTON_TYPES = "1,1,1,0,1,1,1,1"
+
+
+def build_pt_status(channels: str) -> bytes:
+    """Build a 48-byte status response from a captured PT panel payload.
+
+    channels: hex for the eight channel bytes 0..7 (e.g. "f0fff0f0f0f0f0f0").
+    Bytes 13..17 carry the header seen on a real panel (01 03 ff f0 f0).
+    """
+    data = bytearray(48)
+    data[13:18] = bytes.fromhex("0103fff0f0")
+    data[18:26] = bytes.fromhex(channels)
+    return bytes(data)
