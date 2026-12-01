@@ -57,8 +57,8 @@ as three entities on its device:
   boiler and clears any running timer.
 - **`select.<name>_timer`**: the running timer preset, in minutes. Selecting a
   preset starts it, powering the boiler on if needed; selecting a lower preset
-  while a longer one runs shortens it, just like pressing the button on the
-  wall. The select shows no option when no timer is running (power off, or
+  while a longer one runs restarts the countdown at that preset, just like
+  pressing the button on the wall. The select shows no option when no timer is running (power off, or
   power on without a timer). As a timer counts down, the panel steps down
   through the presets and the select follows.
 - **`switch.<name>_smart_button`**: the smart button. It toggles independently
