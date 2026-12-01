@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
@@ -10,6 +11,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntry
 
 from .client.manager import UnknownDevice
+from .client.pt import PtPanel
 from .const import DOMAIN
 from .data import HigoalConfigEntry
 
@@ -78,6 +80,11 @@ def _device_as_dict(hass: HomeAssistant, device) -> dict[str, Any]:
     )
 
     data["status_raw"] = status_bytes
+
+    panel = PtPanel.for_device(device)
+    if panel is not None:
+        state = panel.state
+        data["pt"] = None if state is None else asdict(state)
 
     data["entities"] = []
     for entity in device.entities:

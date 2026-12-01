@@ -123,6 +123,7 @@ def ha(monkeypatch):
         device=importlib.import_module(f"{PACKAGE}.client.device"),
         switch=importlib.import_module(f"{PACKAGE}.switch"),
         select=importlib.import_module(f"{PACKAGE}.select"),
+        diagnostics=importlib.import_module(f"{PACKAGE}.diagnostics"),
     )
 
 
@@ -325,3 +326,26 @@ class TestOrphanCleanup:
         ha.package.async_remove_pt_orphan_entities(hass, make_pt_device(ha, manager))
 
         assert registry.removed == []
+
+
+HASS = SimpleNamespace(entity_registry=FakeEntityRegistry([]))
+
+
+class TestDiagnostics:
+    def test_pt_state_included(self, ha, manager):
+        device = make_pt_device(ha, manager)
+        device.set_current_status_response(build_pt_status("fffffffffff0ffff"))
+
+        data = ha.diagnostics._device_as_dict(HASS, device)
+
+        assert data["pt"] == {"power": True, "timer_minutes": 90, "smart_button": True}
+
+    def test_pt_state_none_before_status(self, ha, manager):
+        data = ha.diagnostics._device_as_dict(HASS, make_pt_device(ha, manager))
+
+        assert data["pt"] is None
+
+    def test_non_pt_device_has_no_pt_block(self, ha, manager):
+        data = ha.diagnostics._device_as_dict(HASS, make_4b_device(ha, manager))
+
+        assert "pt" not in data
