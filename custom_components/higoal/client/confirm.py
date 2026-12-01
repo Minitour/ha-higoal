@@ -9,12 +9,18 @@ unsolicited status push (byte 7 = 0x02) that shows the channel unchanged.
 CommandConfirmer records, per (device, channel), the status byte a write
 should produce and watches incoming status frames for it:
 
-- a status frame (poll reply or push) showing the expected byte confirms
-  the command;
+- a status frame (poll reply or push) received after the command left the
+  socket, showing every expected byte, confirms the command;
 - no confirmation within CONFIRM_TIMEOUT seconds of the command leaving the
   socket triggers a resend, up to MAX_RESENDS times;
-- a push showing the channel unchanged counts as a refusal; the first
-  refusal gets one resend, a second one ends the attempt.
+- a push that does not show the full expected state counts as a refusal;
+  the first refusal gets one resend, a second one ends the attempt.
+
+A write can also carry the status bytes other channels should show once it
+has been applied. This is for writes whose own channel may already be in
+the requested state, e.g. panels where pressing a button changes other
+channels: the written channel alone would then be confirmed by any frame.
+With extra expectations, every listed channel has to match.
 
 A newer command for the same channel replaces the pending one. All
 methods are thread-safe and never block on I/O: resends go through the
@@ -24,6 +30,7 @@ caller-provided ``send`` callable, which is expected to enqueue.
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -51,7 +58,9 @@ class _Expectation:
     command: bytes
     device_identifier: tuple
     channel: int
-    expected: int
+    # Channel -> status byte; the written channel's action byte plus any
+    # extra channels the caller asked for.
+    expected: dict[int, int]
     label: str
     queued_at: float
     sent_at: Optional[float] = None
@@ -80,19 +89,39 @@ class CommandConfirmer:
         self._pending: dict[tuple, _Expectation] = {}
         self._lock = threading.Lock()
 
-    def track(self, command: bytes, channel: int, label: Optional[str] = None) -> None:
+    def track(
+        self,
+        command: bytes,
+        channel: int,
+        label: Optional[str] = None,
+        expect: Optional[Mapping[int, int]] = None,
+    ) -> None:
         """Expect ``command``'s action byte to show up as ``channel``'s status.
+
+        ``expect`` optionally maps other channels to the status byte each
+        should show once the command is applied; the command only counts as
+        confirmed when a frame shows all of them. An entry for ``channel``
+        itself must agree with the command's action byte.
 
         Call before the command is queued, so its on_sent() cannot be missed.
         """
         if len(command) != FRAME_SIZE:
             return
+        expected = {channel: command[STATUS_OFFSET + channel]}
+        for other, value in (expect or {}).items():
+            if other == channel and value != expected[channel]:
+                msg = (
+                    f"expected status 0x{value:02x} for channel {channel + 1} "
+                    f"contradicts the command's action byte 0x{expected[channel]:02x}"
+                )
+                raise ValueError(msg)
+            expected[other] = value
         identifier = tuple(command[DEVICE_ID_SLICE])
         expectation = _Expectation(
             command=bytes(command),
             device_identifier=identifier,
             channel=channel,
-            expected=command[STATUS_OFFSET + channel],
+            expected=expected,
             label=label or f"device {bytes(identifier).hex()} channel {channel + 1}",
             queued_at=self._clock(),
         )
@@ -115,15 +144,20 @@ class CommandConfirmer:
         is_push = frame[FRAME_TYPE_INDEX] == FRAME_TYPE_PUSH
         resend = []
         with self._lock:
+            # A command still queued (or queued for a resend) cannot have
+            # been applied yet: a frame showing its expected state is old
+            # news, e.g. a poll reply for a channel that already had the
+            # requested value. Only frames after on_sent() count, as answers
+            # and as refusals.
             mine = [
                 (key, exp)
                 for key, exp in self._pending.items()
-                if exp.device_identifier == identifier
+                if exp.device_identifier == identifier and exp.sent_at is not None
             ]
             confirmed_any = False
             unconfirmed = []
             for key, exp in mine:
-                if frame[STATUS_OFFSET + exp.channel] == exp.expected:
+                if _matches(frame, exp.expected):
                     del self._pending[key]
                     confirmed_any = True
                     logger.debug("Confirmed %s", exp.label)
@@ -136,10 +170,6 @@ class CommandConfirmer:
                 return
 
             for key, exp in unconfirmed:
-                if exp.sent_at is None:
-                    # Still queued (or being resent): this push cannot be
-                    # the panel's answer to it.
-                    continue
                 exp.refusals += 1
                 if (
                     exp.refusals <= self._max_refusal_resends
@@ -193,3 +223,9 @@ class CommandConfirmer:
         exp.resends += 1
         exp.sent_at = None
         exp.queued_at = self._clock()
+
+
+def _matches(frame: bytes, expected: Mapping[int, int]) -> bool:
+    return all(
+        frame[STATUS_OFFSET + channel] == value for channel, value in expected.items()
+    )

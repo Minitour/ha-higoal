@@ -1,5 +1,6 @@
 import abc
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -201,17 +202,37 @@ class Manager(MessageHandler):
     def on_tick(self):
         self.confirmer.check_timeouts()
 
-    def send_command(self, data: bytes, confirm_channel: int | None = None) -> bool:
+    def send_command(
+        self,
+        data: bytes,
+        confirm_channel: int | None = None,
+        expect: Mapping[int, int] | None = None,
+    ) -> bool:
         """Queue a command for the panel.
 
         With confirm_channel set, the command is a write whose action byte
         should show up as that channel's status; it is resent if no status
         frame confirms it (see CommandConfirmer).
+
+        ``expect`` adds the status bytes other channels should show once the
+        write is applied, as {channel: byte}; a status frame confirms the
+        write only if it shows all of them. Use it for writes whose own
+        channel may already be in the requested state, e.g. panels where
+        pressing a button changes other channels. It requires
+        confirm_channel.
         """
+        if expect and confirm_channel is None:
+            msg = "expect requires confirm_channel"
+            raise ValueError(msg)
         if not self.mq:
             return False
         if confirm_channel is not None:
-            self.confirmer.track(data, confirm_channel, self._channel_label(data, confirm_channel))
+            self.confirmer.track(
+                data,
+                confirm_channel,
+                self._channel_label(data, confirm_channel),
+                expect=expect,
+            )
         return self.mq.send_message(Message(data))
 
     def _channel_label(self, data: bytes, channel: int) -> str:

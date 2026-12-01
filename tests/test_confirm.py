@@ -257,3 +257,113 @@ def test_malformed_command_is_not_tracked(confirmer):
     confirmer.track(b"", 0)
 
     assert confirmer.pending_count() == 0
+
+
+def test_frame_before_command_left_queue_does_not_confirm(confirmer, clock, sent):
+    cmd = write_command(1, ON)
+    confirmer.track(cmd, 1)
+
+    # A poll reply for a channel that already had the requested value: the
+    # write has not reached the panel, so this says nothing about it.
+    confirmer.on_status(status_frame(cmd, {1: ON}))
+    confirmer.on_status(status_frame(cmd, {1: ON}, push=True))
+    assert confirmer.pending_count() == 1
+
+    confirmer.on_sent(cmd)
+    clock.advance(CONFIRM_TIMEOUT)
+    confirmer.check_timeouts()
+    assert sent == [cmd]
+
+
+def test_frame_between_resend_queued_and_sent_does_not_confirm(confirmer, clock, sent):
+    cmd = write_command(1, ON)
+    send_tracked(confirmer, cmd, 1)
+
+    clock.advance(CONFIRM_TIMEOUT)
+    confirmer.check_timeouts()
+    assert sent == [cmd]
+
+    # The resend is queued but has not left yet.
+    confirmer.on_status(status_frame(cmd, {1: ON}))
+    assert confirmer.pending_count() == 1
+
+    confirmer.on_sent(cmd)
+    confirmer.on_status(status_frame(cmd, {1: ON}))
+    assert confirmer.pending_count() == 0
+
+
+def send_tracked_expecting(confirmer, command, channel, expect):
+    confirmer.track(command, channel, expect=expect)
+    confirmer.on_sent(command)
+
+
+def test_extra_expectations_confirm_only_when_all_channels_match(confirmer, sent):
+    cmd = write_command(6, ON)
+    send_tracked_expecting(confirmer, cmd, 6, {1: ON, 0: OFF, 2: OFF})
+
+    confirmer.on_status(status_frame(cmd, {6: ON, 1: ON, 0: ON}))
+    assert confirmer.pending_count() == 1
+    confirmer.on_status(status_frame(cmd, {6: ON, 0: OFF}))
+    assert confirmer.pending_count() == 1
+
+    confirmer.on_status(status_frame(cmd, {6: ON, 1: ON}))
+    assert confirmer.pending_count() == 0
+    assert sent == []
+
+
+def test_written_channel_already_matching_is_not_enough(confirmer, clock, sent):
+    # The written channel was already in the requested state before the
+    # write; another channel shows whether the write was applied.
+    cmd = write_command(6, ON)
+    send_tracked_expecting(confirmer, cmd, 6, {0: OFF})
+
+    # A routine poll after the cloud dropped the write.
+    confirmer.on_status(status_frame(cmd, {6: ON, 0: ON}))
+    assert confirmer.pending_count() == 1
+    assert sent == []
+
+    clock.advance(CONFIRM_TIMEOUT)
+    confirmer.check_timeouts()
+    assert sent == [cmd]
+
+    confirmer.on_sent(cmd)
+    confirmer.on_status(status_frame(cmd, {6: ON, 0: OFF}, push=True))
+    assert confirmer.pending_count() == 0
+
+
+def test_push_without_full_expected_state_is_a_refusal(confirmer, sent):
+    cmd = write_command(6, ON)
+    send_tracked_expecting(confirmer, cmd, 6, {0: OFF})
+
+    # The written channel matches, the other one does not: the panel
+    # answered with its old state.
+    confirmer.on_status(status_frame(cmd, {6: ON, 0: ON}, push=True))
+    assert sent == [cmd]
+
+    confirmer.on_sent(cmd)
+    confirmer.on_status(status_frame(cmd, {6: ON, 0: ON}, push=True))
+    assert sent == [cmd]
+    assert confirmer.pending_count() == 0
+
+
+def test_expectation_for_written_channel_must_agree_with_action(confirmer):
+    cmd = write_command(6, ON)
+
+    with pytest.raises(ValueError, match="contradicts"):
+        confirmer.track(cmd, 6, expect={6: OFF})
+    assert confirmer.pending_count() == 0
+
+    confirmer.track(cmd, 6, expect={6: ON})
+    assert confirmer.pending_count() == 1
+
+
+def test_newer_command_replaces_extra_expectations(confirmer, sent):
+    first = write_command(6, ON)
+    second = write_command(6, ON)
+    send_tracked_expecting(confirmer, first, 6, {0: OFF})
+    send_tracked(confirmer, second, 6)
+
+    assert confirmer.pending_count() == 1
+    # Only the latest write's expectation (the written channel alone) applies.
+    confirmer.on_status(status_frame(second, {6: ON, 0: ON}))
+    assert confirmer.pending_count() == 0

@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -73,23 +74,29 @@ class Entity:
             return 0
         return _OFF_VALUE
 
-    def turn_on(self):
+    def turn_on(self, expect: Optional[Mapping[int, int]] = None):
         """
         Turn on the switch
-        """
-        self._send_action(self._get_on_action())
 
-    def turn_off(self):
+        ``expect`` maps other channels of the device to the status byte each
+        should show once the write is applied; see Manager.send_command.
+        """
+        self._send_action(self._get_on_action(), expect)
+
+    def turn_off(self, expect: Optional[Mapping[int, int]] = None):
         """
         Turn off the switch
+
+        ``expect`` maps other channels of the device to the status byte each
+        should show once the write is applied; see Manager.send_command.
         """
         if self.type == TYPE_SHUTTER:
             # for type 3 the turn-off command is the same as the turn-on command.
-            self.turn_on()
+            self.turn_on(expect)
             return
-        self._send_action(self._get_off_action())
+        self._send_action(self._get_off_action(), expect)
 
-    def _send_action(self, action: int):
+    def _send_action(self, action: int, expect: Optional[Mapping[int, int]] = None):
         cmd = generate_command(
             device_id=self.device.id,
             device_type=self.device.type,
@@ -102,8 +109,10 @@ class Entity:
             # On/off writes are absolute, so a resend is safe; the manager
             # confirms them against the panel's status frames. Shutters use
             # toggle semantics and dimmers carry a level, so they are sent
-            # once, as before.
-            self.device.manager.send_command(cmd, confirm_channel=self.id)
+            # once, as before, and ``expect`` does not apply to them.
+            self.device.manager.send_command(
+                cmd, confirm_channel=self.id, expect=expect
+            )
         else:
             self.device.manager.send_command(cmd)
 

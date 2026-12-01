@@ -158,3 +158,48 @@ def test_entity_passes_confirm_channel_only_for_switches():
     shutter_close.turn_off()
 
     assert stub.confirm_channels == [switch.id, switch.id, None, None, None, None]
+
+
+def test_switch_write_with_extra_expectations(manager, device, clock):
+    switch = entity(device, TYPE_SWITCH)
+    dimmer = entity(device, TYPE_DIMMER)
+    manager.on_receive(status_frame(device, {switch.id: ON, dimmer.id: ON}))
+    switch.turn_on(expect={dimmer.id: OFF})
+    (cmd,) = sent_frames(manager)
+    manager.on_sent(Message(cmd))
+
+    # Poll reply: the switch was already on, the other channel is unchanged.
+    manager.on_receive(status_frame(device, {switch.id: ON, dimmer.id: ON}))
+    assert manager.confirmer.pending_count() == 1
+
+    clock.advance(CONFIRM_TIMEOUT)
+    manager.on_tick()
+    assert sent_frames(manager) == [cmd, cmd]
+
+    manager.on_sent(Message(cmd))
+    manager.on_receive(status_frame(device, {switch.id: ON, dimmer.id: OFF}, push=True))
+    assert manager.confirmer.pending_count() == 0
+
+
+def test_expect_requires_confirm_channel(manager, device):
+    switch = entity(device, TYPE_SWITCH)
+
+    with pytest.raises(ValueError, match="confirm_channel"):
+        manager.send_command(device.status_command(), expect={switch.id: ON})
+    assert sent_frames(manager) == []
+
+
+def test_entity_passes_expectations_through():
+    stub = make_manager_stub()
+    panel = Device.init_from(
+        make_device_dict(button_names="Light;Other", button_types="1,1"),
+        stub,
+    )
+    light, other = panel.entities
+
+    light.turn_on()
+    light.turn_on(expect={other.id: OFF})
+    light.turn_off(expect={other.id: OFF})
+
+    assert stub.confirm_channels == [light.id] * 3
+    assert stub.expectations == [None, {other.id: OFF}, {other.id: OFF}]
