@@ -77,16 +77,7 @@ class Entity:
         """
         Turn on the switch
         """
-        action = self._get_on_action()
-        cmd = generate_command(
-            device_id=self.device.id,
-            device_type=self.device.type,
-            read_only=False,
-            entity=self.id,
-            entity_type=self.type,
-            action=action,
-        )
-        self.device.manager.send_command(cmd)
+        self._send_action(self._get_on_action())
 
     def turn_off(self):
         """
@@ -96,7 +87,9 @@ class Entity:
             # for type 3 the turn-off command is the same as the turn-on command.
             self.turn_on()
             return
-        action = self._get_off_action()
+        self._send_action(self._get_off_action())
+
+    def _send_action(self, action: int):
         cmd = generate_command(
             device_id=self.device.id,
             device_type=self.device.type,
@@ -105,7 +98,14 @@ class Entity:
             entity_type=self.type,
             action=action,
         )
-        self.device.manager.send_command(cmd)
+        if self.type == TYPE_SWITCH:
+            # On/off writes are absolute, so a resend is safe; the manager
+            # confirms them against the panel's status frames. Shutters use
+            # toggle semantics and dimmers carry a level, so they are sent
+            # once, as before.
+            self.device.manager.send_command(cmd, confirm_channel=self.id)
+        else:
+            self.device.manager.send_command(cmd)
 
     def set_percentage(self, percentage: float):
         if self.type != TYPE_DIMMER:
