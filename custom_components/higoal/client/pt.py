@@ -14,11 +14,18 @@ unreliable ``buttonType`` for them), so they are hard-coded here:
 * ``power`` (channel 1) turns the boiler on with no time limit, or off.
 * Each preset turns the boiler on for that many minutes. The panel lights the
   power channel plus every preset up to the chosen one, like a bar gauge, and
-  the lit presets count down over time.
+  the lit presets count down over time. Pressing a lower preset while a
+  longer timer runs restarts the countdown at that preset and turns the
+  longer presets off.
 * ``SB`` (channel 3) is an independent "smart button" toggle used for scenes.
 
 The panel refuses a remote "preset off" and a redundant "power on" while a
 timer runs, so the only way to clear a timer remotely is to power off.
+
+A pressed preset is usually lit already (it is part of the gauge of any
+longer running timer), so its own channel says nothing about whether the
+press arrived. Writes are therefore confirmed against the whole gauge: see
+the ``expect`` mappings below and CommandConfirmer.
 """
 
 from __future__ import annotations
@@ -50,6 +57,7 @@ PT_CHANNELS: tuple[int, ...] = tuple(
 
 _STATUS_OFFSET = 18
 _ON_VALUE = 0xFF
+_OFF_VALUE = 0xF0
 
 
 @dataclass(frozen=True)
@@ -143,11 +151,24 @@ class PtPanel:
 
     def turn_power_off(self) -> None:
         """Power off; this also clears any running timer."""
-        self.power.turn_off()
+        self.power.turn_off(expect=dict.fromkeys(PRESET_CHANNELS.values(), _OFF_VALUE))
 
     def start_timer(self, minutes: int) -> None:
-        """Press a timer preset; the panel powers on if needed."""
-        self.preset(minutes).turn_on()
+        """
+        Press a timer preset; the panel powers on if needed.
+
+        The press is confirmed once the panel shows power on, this preset lit
+        and every longer preset off. Shorter presets stay lit as part of the
+        gauge but are not checked.
+        """
+        preset = self.preset(minutes)
+        expect = {POWER_CHANNEL: _ON_VALUE}
+        expect.update(
+            (channel, _OFF_VALUE)
+            for other, channel in PRESET_CHANNELS.items()
+            if other > minutes
+        )
+        preset.turn_on(expect=expect)
 
     def set_smart_button(self, on: bool) -> None:  # noqa: FBT001
         """Switch the smart button on or off."""
