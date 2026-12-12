@@ -8,7 +8,15 @@ def make_manager_stub():
     """Create a minimal manager stub that records sent commands."""
     manager = MagicMock()
     manager.sent_commands = []
-    manager.send_command = lambda data: manager.sent_commands.append(data)
+    manager.confirm_channels = []
+    manager.expectations = []
+
+    def send_command(data, confirm_channel=None, expect=None):
+        manager.sent_commands.append(data)
+        manager.confirm_channels.append(confirm_channel)
+        manager.expectations.append(expect)
+
+    manager.send_command = send_command
     return manager
 
 

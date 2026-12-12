@@ -1,5 +1,6 @@
 import abc
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -8,6 +9,7 @@ from requests.exceptions import ConnectionError, RequestException
 
 from .mq import MessageBroker, Message, MessageHandler
 from .api import Api
+from .confirm import CommandConfirmer
 from .device import DeviceRepository
 
 logger = logging.getLogger(__name__)
@@ -61,6 +63,9 @@ class Manager(MessageHandler):
         # send-buffer storm that the cloud cannot keep up with.
         self._offline_check_interval = timedelta(seconds=30)
         self._last_offline_check = datetime.now() - self._offline_check_interval
+        # Switch writes are tracked until a status frame shows the requested
+        # state, and resent if the cloud drops or the panel refuses them.
+        self.confirmer = CommandConfirmer(send=self.send_command)
 
     def get_devices(self):
         self.api.sign_in()
@@ -171,6 +176,8 @@ class Manager(MessageHandler):
             # do nothing
             return
 
+        self.confirmer.on_status(message.data)
+
         # remove checksum info
         data = list(message.data)
         data[2] = 0
@@ -189,7 +196,47 @@ class Manager(MessageHandler):
         elif device.identifier in self.offline_devices:
             del self.offline_devices[device.identifier]
 
-    def send_command(self, data: bytes):
+    def on_sent(self, message: Message):
+        self.confirmer.on_sent(message.data)
+
+    def on_tick(self):
+        self.confirmer.check_timeouts()
+
+    def send_command(
+        self,
+        data: bytes,
+        confirm_channel: int | None = None,
+        expect: Mapping[int, int] | None = None,
+    ) -> bool:
+        """Queue a command for the panel.
+
+        With confirm_channel set, the command is a write whose action byte
+        should show up as that channel's status; it is resent if no status
+        frame confirms it (see CommandConfirmer).
+
+        ``expect`` adds the status bytes other channels should show once the
+        write is applied, as {channel: byte}; a status frame confirms the
+        write only if it shows all of them. Use it for writes whose own
+        channel may already be in the requested state, e.g. panels where
+        pressing a button changes other channels. It requires
+        confirm_channel.
+        """
+        if expect and confirm_channel is None:
+            msg = "expect requires confirm_channel"
+            raise ValueError(msg)
         if not self.mq:
-            return
-        self.mq.send_message(Message(data))
+            return False
+        if confirm_channel is not None:
+            self.confirmer.track(
+                data,
+                confirm_channel,
+                self._channel_label(data, confirm_channel),
+                expect=expect,
+            )
+        return self.mq.send_message(Message(data))
+
+    def _channel_label(self, data: bytes, channel: int) -> str:
+        device = self.device_map.get(tuple(data[9:13]))
+        if device is None or device is UnknownDevice:
+            return f"Device {bytes(data[9:13]).hex()} channel {channel + 1}"
+        return f"{device.name} ({device.id}) channel {channel + 1}"

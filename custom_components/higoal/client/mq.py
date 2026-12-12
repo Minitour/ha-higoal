@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 RETRY_INTERVAL = 5.0
 SEND_MESSAGE_INTERVAL = 0.250  # 250 milliseconds
+# Upper bound on the gap between on_tick() calls while the send queue is idle.
+SENDER_TICK_INTERVAL = 0.5
 
 FRAME_SIZE = 48
 # Frame-start markers the Higoal cloud relay uses: bb5b = status reply,
@@ -94,6 +96,16 @@ class MessageHandler(ABC):
     def on_receive(self, message: Message) -> None:
         """Handle an incoming message."""
         pass
+
+    def on_sent(self, message: Message) -> None:
+        """Called from the sender thread once a message was written to the socket."""
+
+    def on_tick(self) -> None:
+        """Called from the sender thread at least every SENDER_TICK_INTERVAL.
+
+        Lets handlers run time-based checks without a thread of their own.
+        Must not block.
+        """
 
 
 class MessageBroker(threading.Thread):
@@ -256,19 +268,31 @@ class MessageBroker(threading.Thread):
         Runs in its own daemon thread so neither HA's event loop (entity
         service calls) nor the broker's receive loop (Manager.on_receive →
         check_offline_devices) blocks while we wait between sends.
+
+        Each iteration also gives handlers an on_tick() call, and every
+        message that actually reaches the socket is reported via on_sent().
         """
         while not self._stop_event.is_set():
+            self._notify_handlers("on_tick")
             try:
-                message = self._send_queue.get(timeout=0.5)
+                message = self._send_queue.get(timeout=SENDER_TICK_INTERVAL)
             except queue.Empty:
                 continue
             if message is None:
                 break
             if not self.connected:
                 continue
-            self._send_message_internal(message)
+            if self._send_message_internal(message):
+                self._notify_handlers("on_sent", message)
             if self._stop_event.wait(SEND_MESSAGE_INTERVAL):
                 break
+
+    def _notify_handlers(self, method: str, *args) -> None:
+        for handler in list(self.message_handlers.values()):
+            try:
+                getattr(handler, method)(*args)
+            except Exception:
+                logger.exception("Error in message handler %s", method)
 
     def _send_message_internal(self, message: Message) -> bool:
         """Internal method to send a message through the socket."""
