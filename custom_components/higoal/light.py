@@ -66,7 +66,7 @@ class HigoalLight(BaseHigoalEntity, LightEntity):
     def turn_on(self, **kwargs: Any) -> None:
         if ATTR_BRIGHTNESS in kwargs:
             value = kwargs[ATTR_BRIGHTNESS]
-            self.entity.set_percentage(int(value / 255))
+            self.entity.set_percentage(value / 255)
         else:
             self.entity.turn_on()
 
