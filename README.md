@@ -36,12 +36,45 @@ retrieve the list of devices, while the TCP socket is used to monitor any change
 - **Switch**: Control supported Higoal switches.
 - **Light**: Control dimmer-based lights.
 - **Cover**: Open and close supported Higoal covers.
+- **Select**: Timer presets on the PT boiler panel (see below).
 
 ## Tested Models
 
 - **4B**
 - **2B**
 - **2R**
+- **PT**
+
+### PT boiler panel
+
+The PT panel controls a boiler (water heater) with a power button, six timer
+presets (15, 30, 45, 60, 90 and 120 minutes) and a "smart button" (the 3×3 dot
+icon) used for scenes. Instead of one switch per channel, a PT panel is exposed
+as three entities on its device:
+
+- **`switch.<name>`**: boiler power. Turning it on runs the boiler with no time
+  limit (it has no effect while a timer is running); turning it off stops the
+  boiler and clears any running timer.
+- **`select.<name>_timer`**: the running timer preset, in minutes. Selecting a
+  preset starts it, powering the boiler on if needed; selecting a lower preset
+  while a longer one runs restarts the countdown at that preset, just like
+  pressing the button on the wall. The select shows no option when no timer is running (power off, or
+  power on without a timer). As a timer counts down, the panel steps down
+  through the presets and the select follows.
+- **`switch.<name>_smart_button`**: the smart button. It toggles independently
+  and does not affect the boiler or timer.
+
+**Limitation:** the panel ignores remote requests to cancel a running timer,
+so the select has no "off" option. To remove a timer, turn the power switch
+off (and back on if you want the boiler to keep running without a timer).
+
+The channel map (power = 1, smart button = 3, presets 15/30/45/60/90/120 = 6,
+0, 2, 4, 7, 5) is fixed by the hardware and was verified on a PT panel.
+
+**Upgrading:** the power switch keeps the unique ID of the channel switch it
+replaces, so its entity ID and history are preserved. The old per-channel
+switches for the six preset channels are removed from the entity registry
+automatically.
 
 ## Notes
 
