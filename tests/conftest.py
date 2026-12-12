@@ -1,3 +1,11 @@
+import sys
+from pathlib import Path
+
+# Make the integration's ``client`` package importable as a top-level package.
+# Append rather than prepend: the integration has a ``select.py`` platform that
+# would otherwise shadow the standard library ``select`` module (asyncio needs it).
+sys.path.append(str(Path(__file__).resolve().parents[1] / "custom_components" / "higoal"))
+
 import pytest
 from unittest.mock import MagicMock
 
