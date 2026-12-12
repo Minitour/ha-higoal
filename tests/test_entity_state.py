@@ -126,6 +126,65 @@ class TestPercentage:
         assert device.entities[1].percentage() == 0.13
 
 
+# Captured from a 2R panel whose shutter pair sits on channels 3 and 4
+# (0-based ids 2 and 3), with the blinds stopped at 20% closed. The panel
+# pushed the first frame when the blinds stopped, and sent the second five
+# seconds later in reply to a status poll. Byte 7 tells them apart: 2 is a
+# push, 1 is a poll reply. The poll reply carries three extra bytes at 26-28
+# (05 00 18), which move the percentage block from 34-41 to 37-44.
+PUSH_FRAME_20_CLOSED = bytes.fromhex(
+    "bb5b69691803010201120b030000060000f00000f0f000000000000000000000"
+    "00000000141400000000000000001b72"
+)
+POLL_REPLY_20_CLOSED = bytes.fromhex(
+    "bb5bc5c51803010101120b030000060000f00000f0f000000000050018000000"
+    "00000000000000141400000000000c60"
+)
+
+
+def _two_r_shutter(manager):
+    data = make_device_dict(
+        button_names=";;Blinds;", button_types="0,0,3,3", device_type=6
+    )
+    return Device.init_from(data, manager)
+
+
+class TestPollReplyLayout:
+    def test_push_frame_percentage(self, manager):
+        device = _two_r_shutter(manager)
+        device.set_current_status_response(PUSH_FRAME_20_CLOSED)
+
+        assert device.entities[0].percentage() == 0.2
+        assert device.entities[1].percentage() == 0.2
+
+    def test_poll_reply_percentage(self, manager):
+        """A poll reply must not read as fully open."""
+        device = _two_r_shutter(manager)
+        device.set_current_status_response(POLL_REPLY_20_CLOSED)
+
+        assert device.entities[0].percentage() == 0.2
+        assert device.entities[1].percentage() == 0.2
+
+    def test_poll_reply_after_push_keeps_position(self, manager):
+        device = _two_r_shutter(manager)
+        device.set_current_status_response(PUSH_FRAME_20_CLOSED)
+        changed = device.set_current_status_response(POLL_REPLY_20_CLOSED)
+
+        assert changed == []
+        assert device.entities[0].percentage() == 0.2
+
+    def test_poll_reply_percentage_change_detected(self, manager):
+        device = _two_r_shutter(manager)
+        device.set_current_status_response(PUSH_FRAME_20_CLOSED)
+        moved = bytearray(POLL_REPLY_20_CLOSED)
+        moved[18 + 2 + 19] = 50
+        moved[18 + 3 + 19] = 50
+        changed = device.set_current_status_response(bytes(moved))
+
+        assert [e.id for e in changed] == [2, 3]
+        assert device.entities[0].percentage() == 0.5
+
+
 class TestSetResponse:
     def test_change_detected(self, manager):
         data = make_device_dict(button_names="A", button_types="1")

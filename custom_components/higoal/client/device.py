@@ -14,6 +14,27 @@ TYPE_SWITCH = 1
 TYPE_DIMMER = 2
 TYPE_SHUTTER = 3
 
+# Byte 7 of a status frame says how the panel sent it.
+_FRAME_KIND = 7
+_FRAME_POLL_REPLY = 1
+
+# Offsets from a channel's status byte (18 + id) to its percentage byte.
+# Pushed frames keep the percentage block at bytes 34-41. Replies to a
+# status poll insert three bytes of panel metadata at 26-28, which moves
+# the block to 37-44.
+_PUSH_PERCENTAGE_OFFSET = 16
+_POLL_REPLY_PERCENTAGE_OFFSET = 19
+
+
+def _percentage_byte(response: bytes, entity_id: int) -> int:
+    """Read a channel's percentage byte from a pushed frame or a poll reply."""
+    offset = (
+        _POLL_REPLY_PERCENTAGE_OFFSET
+        if response[_FRAME_KIND] == _FRAME_POLL_REPLY
+        else _PUSH_PERCENTAGE_OFFSET
+    )
+    return response[18 + entity_id + offset]
+
 
 @dataclass
 class Entity:
@@ -43,10 +64,10 @@ class Entity:
         first_response = self._response is None
         old_value = self._response or bytes([0] * 48)
         old_status = old_value[18 + self.id]
-        old_percentage = old_value[18 + self.id + 16]
+        old_percentage = _percentage_byte(old_value, self.id)
 
         new_status = response[18 + self.id]
-        new_percentage = response[18 + self.id + 16]
+        new_percentage = _percentage_byte(response, self.id)
         self._response = response
         if first_response:
             return True
@@ -161,7 +182,7 @@ class Entity:
         if self.type not in {TYPE_SHUTTER, TYPE_DIMMER}:
             return None
         status = self._current_response()
-        value = max(min(status[18 + self.id + 16], 100), 0)
+        value = max(min(_percentage_byte(status, self.id), 100), 0)
         return value / 100
 
     def _current_response(self, use_cache: bool = True) -> bytes:
